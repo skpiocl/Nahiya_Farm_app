@@ -87,13 +87,15 @@
             </div>
             <button onclick="location.reload()" class="bg-red-900/20 hover:bg-red-900 p-1.5 rounded text-red-400"><i data-lucide="log-out" class="w-4 h-4"></i></button>
         </div>
-        <div class="p-1 grid grid-cols-6 gap-1 md:flex md:flex-col md:space-y-1 md:p-3 bg-gray-900">
+        <div class="p-1 grid grid-cols-8 gap-1 md:flex md:flex-col md:space-y-1 md:p-3 bg-gray-900">
             <button onclick="App.switchView('control')"   class="nav-btn active flex flex-col items-center justify-center py-2 rounded-lg text-gray-400 hover:bg-gray-800"><i data-lucide="layout-dashboard" class="w-4 h-4 mb-0.5"></i><span class="text-[10px] font-medium leading-none">Control</span></button>
             <button onclick="App.switchView('music')"     class="nav-btn flex flex-col items-center justify-center py-2 rounded-lg text-gray-400 hover:bg-gray-800"><i data-lucide="music"            class="w-4 h-4 mb-0.5"></i><span class="text-[10px] font-medium leading-none">Music</span></button>
             <button onclick="App.switchView('scheduler')" class="nav-btn flex flex-col items-center justify-center py-2 rounded-lg text-gray-400 hover:bg-gray-800"><i data-lucide="calendar"         class="w-4 h-4 mb-0.5"></i><span class="text-[10px] font-medium leading-none">Sched</span></button>
             <button onclick="App.switchView('routine')"   class="nav-btn flex flex-col items-center justify-center py-2 rounded-lg text-gray-400 hover:bg-gray-800"><i data-lucide="sun"              class="w-4 h-4 mb-0.5"></i><span class="text-[10px] font-medium leading-none">Routine</span></button>
             <button onclick="App.switchView('diag')"      class="nav-btn flex flex-col items-center justify-center py-2 rounded-lg text-gray-400 hover:bg-gray-800"><i data-lucide="wrench"           class="w-4 h-4 mb-0.5"></i><span class="text-[10px] font-medium leading-none">Diag</span></button>
             <button onclick="App.switchView('deploy')"    class="nav-btn flex flex-col items-center justify-center py-2 rounded-lg text-gray-400 hover:bg-gray-800"><i data-lucide="upload-cloud"     class="w-4 h-4 mb-0.5"></i><span class="text-[10px] font-medium leading-none">Deploy</span></button>
+            <button onclick="App.switchView('history')" class="nav-btn flex flex-col items-center justify-center py-2 rounded-lg text-gray-400 hover:bg-gray-800"><i data-lucide="history" class="w-4 h-4 mb-0.5"></i><span class="text-[10px] font-medium leading-none">History</span></button>
+            <button onclick="App.switchView('users')" class="nav-btn flex flex-col items-center justify-center py-2 rounded-lg text-gray-400 hover:bg-gray-800"><i data-lucide="users" class="w-4 h-4 mb-0.5"></i><span class="text-[10px] font-medium leading-none">Users</span></button>
         </div>
     </nav>
 
@@ -353,6 +355,31 @@
                 </div>
             </div>
 
+            <!-- OPERATING HISTORY -->
+            <div id="view-history" class="hidden-view space-y-3 max-w-5xl mx-auto">
+                <div class="bg-gray-900 p-3 rounded-xl border border-gray-700">
+                    <div class="flex items-center justify-between mb-2"><h2 class="font-bold text-white text-sm">Operating History (last 60 days)</h2><button onclick="HistoryView.load()" class="bg-blue-700 px-3 py-1 rounded text-xs">Refresh</button></div>
+                    <p class="text-[10px] text-gray-400 mb-3">Only confirmed equipment feedback transitions are shown as operating sessions. Read-only polling and status requests are excluded.</p>
+                    <div class="overflow-x-auto"><table class="w-full text-left text-[11px] text-gray-300"><thead class="bg-gray-800"><tr><th class="p-2">Equipment</th><th class="p-2">Started</th><th class="p-2">Stopped</th><th class="p-2">Duration</th><th class="p-2">Source</th></tr></thead><tbody id="history-sessions"></tbody></table></div>
+                    <div id="history-empty" class="text-center text-xs text-gray-500 py-5">No operating records received yet.</div>
+                </div>
+                <div class="bg-gray-900 p-3 rounded-xl border border-gray-700"><h3 class="font-bold text-white text-xs mb-2">Meaningful Commands</h3><div class="overflow-x-auto"><table class="w-full text-left text-[10px] text-gray-300"><thead class="bg-gray-800"><tr><th class="p-2">Time</th><th class="p-2">Action</th><th class="p-2">Equipment</th><th class="p-2">User</th><th class="p-2">Source</th></tr></thead><tbody id="history-commands"></tbody></table></div></div>
+            </div>
+
+            <!-- USER DIRECTORY -->
+            <div id="view-users" class="hidden-view space-y-3 max-w-3xl mx-auto">
+                <div class="bg-gray-900 p-3 rounded-xl border border-gray-700"><div class="flex justify-between items-center mb-3"><h2 class="font-bold text-white text-sm">User Management</h2><button onclick="UserAdmin.load()" class="bg-blue-700 px-3 py-1 rounded text-xs">Refresh</button></div>
+                    <p class="text-[10px] text-yellow-400 mb-3">User directory only. These accounts are recorded in SQLite; they do not yet replace the existing browser login. Secure login enforcement will be added in the later security phase.</p>
+                    <input id="user-oldname" type="hidden"><div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input id="user-name" placeholder="Username" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white">
+                    <input id="user-password" type="password" placeholder="Password (required for new user)" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white">
+                    <select id="user-role" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white"><option>Operator</option><option>Administrator</option></select>
+                    <select id="user-enabled" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white"><option value="1">Enabled</option><option value="0">Disabled</option></select></div>
+                    <div class="flex gap-2 mt-3"><button onclick="UserAdmin.save()" class="bg-green-700 px-4 py-2 rounded text-xs font-bold">Save User</button><button onclick="UserAdmin.clear()" class="bg-gray-700 px-4 py-2 rounded text-xs">Clear</button></div><div id="user-message" class="text-xs mt-2 text-gray-400"></div>
+                </div>
+                <div class="bg-gray-900 p-3 rounded-xl border border-gray-700"><h3 class="font-bold text-white text-xs mb-2">Existing Users</h3><div id="users-list" class="space-y-2"></div></div>
+            </div>
+
             <!-- ================================================================ -->
             <!-- DEPLOY VIEW                                                       -->
             <!-- ================================================================ -->
@@ -480,7 +507,7 @@ const CONSTANTS = {
         LIBRARY:"farm/status/library", QUEUE:"farm/status/queue",
         PLAYLIST_DETAILS:"farm/status/playlist_details",
         DEPLOY_RESULT:"farm/deploy/result",
-        ROUTINE:"farm/status/routine"
+        ROUTINE:"farm/status/routine", HISTORY:"farm/status/history", USERS:"farm/status/users"
     }
 };
 
@@ -509,6 +536,7 @@ const App = {
         const u = document.getElementById('login-user').value.toLowerCase();
         const p = document.getElementById('login-pass').value;
         if (CONSTANTS.AUTH_MAP[u] && p === CONSTANTS.SIMPLE_PASS) {
+            sessionStorage.setItem('farm_username', u);
             const c = CONSTANTS.AUTH_MAP[u];
             sessionStorage.setItem('mqtt_user', atob(c.u));
             sessionStorage.setItem('mqtt_pass', atob(c.p));
@@ -527,6 +555,8 @@ const App = {
         if (id==='music')     { Mqtt.send('get_playlists'); Mqtt.send('get_queue'); Mqtt.send('get_library'); }
         if (id==='scheduler') { Mqtt.send('get_schedule'); Mqtt.send('get_playlists'); Mqtt.send('get_library'); }
         if (id==='routine')   { Mqtt.send('get_routine');  Mqtt.send('get_playlists'); Mqtt.send('get_library'); Routine.previewSunriseSunset(); }
+        if (id==='history')   { HistoryView.load(); }
+        if (id==='users')     { UserAdmin.load(); }
     },
     toggleLogHeight: () => {
         const p = document.getElementById('log-panel');
@@ -597,13 +627,15 @@ const Mqtt = {
                 else if (topic===CONSTANTS.TOPICS.QUEUE)           { MusicPlayer.renderQueue(d); }
                 else if (topic===CONSTANTS.TOPICS.PLAYLIST_DETAILS){ MusicPlayer.openEditModal(d); }
                 else if (topic===CONSTANTS.TOPICS.DEPLOY_RESULT)   { Deploy.handleResult(d); }
+                else if (topic===CONSTANTS.TOPICS.HISTORY)         { HistoryView.render(d); }
+                else if (topic===CONSTANTS.TOPICS.USERS)           { UserAdmin.render(d); }
             } catch(e){ console.error("Parse Error",e); }
         });
         Mqtt.client.on('offline',()=>{ Mqtt.updateStatusUI(false); Logger.log("Connection Lost"); });
     },
     send: (action,data={}) => {
         if (!Mqtt.isConnected) return;
-        Mqtt.client.publish(CONSTANTS.TOPICS.CMD, JSON.stringify({type:"mqtt_command",data:{action,...data}}));
+        Mqtt.client.publish(CONSTANTS.TOPICS.CMD, JSON.stringify({type:"mqtt_command",data:{action,username:sessionStorage.getItem('farm_username')||'unknown',...data}}));
         if (action!=='get_status') { Logger.log(`SENT: ${action} ${JSON.stringify(data)}`); App.showToast('Sent'); }
     },
     updateStatusUI: (online) => {
@@ -884,6 +916,28 @@ const Routine = {
 // =============================================================================
 // DEPLOY
 // =============================================================================
+const HistoryView = {
+    load: () => Mqtt.send('get_history'),
+    fmt: v => v ? new Date(v).toLocaleString() : 'Still running',
+    duration: s => { if(s===null || s===undefined) return 'Running'; s=Math.max(0,Number(s)); return `${Math.floor(s/3600)}h ${Math.floor((s%3600)/60)}m ${s%60}s`; },
+    render: d => {
+        const rows=d.sessions||[], body=document.getElementById('history-sessions');
+        body.innerHTML=rows.map(r=>`<tr class="border-b border-gray-800"><td class="p-2">${r.equipment_type}: ${r.equipment_name}</td><td class="p-2">${HistoryView.fmt(r.started_at)}</td><td class="p-2">${HistoryView.fmt(r.stopped_at)}</td><td class="p-2">${HistoryView.duration(r.duration_seconds)}</td><td class="p-2">${r.source||'feedback'}</td></tr>`).join('');
+        document.getElementById('history-empty').style.display=rows.length?'none':'block';
+        document.getElementById('history-commands').innerHTML=(d.commands||[]).map(r=>`<tr class="border-b border-gray-800"><td class="p-2">${HistoryView.fmt(r.event_time)}</td><td class="p-2">${r.action}</td><td class="p-2">${r.equipment||'-'}</td><td class="p-2">${r.username||'unknown'}</td><td class="p-2">${r.source||'remote'}</td></tr>`).join('');
+    }
+};
+
+const UserAdmin = {
+    load: () => Mqtt.send('list_users'),
+    clear: () => { ['user-oldname','user-name','user-password'].forEach(id=>document.getElementById(id).value=''); document.getElementById('user-role').value='Operator'; document.getElementById('user-enabled').value='1'; },
+    save: () => { const old=document.getElementById('user-oldname').value; Mqtt.send('save_user',{old_username:old||null,username:document.getElementById('user-name').value,password:document.getElementById('user-password').value,role:document.getElementById('user-role').value,enabled:document.getElementById('user-enabled').value==='1'}); },
+    edit: name => { const u=UserAdmin.cache.find(x=>x.username===name); if(!u)return; document.getElementById('user-oldname').value=u.username; document.getElementById('user-name').value=u.username; document.getElementById('user-password').value=''; document.getElementById('user-role').value=u.role; document.getElementById('user-enabled').value=String(u.enabled); document.getElementById('user-message').textContent='Editing '+u.username+'. Leave password blank to keep existing password.'; },
+    remove: name => { if(confirm('Delete user '+name+'?')) Mqtt.send('delete_user',{username:name}); },
+    cache: [],
+    render: response => { const ok=Array.isArray(response); const users=ok?response:(response.users||[]); UserAdmin.cache=users; if(!ok && response.message) document.getElementById('user-message').textContent=response.message; document.getElementById('users-list').innerHTML=users.map(u=>`<div class="flex items-center justify-between gap-2 bg-gray-800 rounded p-2"><div><div class="text-xs text-white font-bold">${u.username}</div><div class="text-[10px] text-gray-400">${u.role} · ${u.enabled?'Enabled':'Disabled'}</div></div><div class="flex gap-1"><button onclick="UserAdmin.edit('${u.username}')" class="bg-blue-700 px-2 py-1 rounded text-[10px]">Edit</button><button onclick="UserAdmin.remove('${u.username}')" class="bg-red-800 px-2 py-1 rounded text-[10px]">Delete</button></div></div>`).join(''); }
+};
+
 const Deploy = {
     unlocked:        false,
     selectedBackup:  null,
