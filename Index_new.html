@@ -613,9 +613,34 @@ const Mqtt = {
         });
         Mqtt.client.on('connect',()=>{
             Mqtt.isConnected=true; Mqtt.reconnectAttempts=0; Mqtt.updateStatusUI(true);
-            Object.values(CONSTANTS.TOPICS).forEach(t=>Mqtt.client.subscribe(t,{qos:1},err=>{
-                if(err) Logger.log('Subscribe failed: '+t+' — '+err.message);
-            }));
+            // Subscribe only to topics on which the browser receives data.
+            // farm/commands is publish-only from this page and is intentionally excluded.
+            const subscribeTopics = [
+                CONSTANTS.TOPICS.STATUS,
+                CONSTANTS.TOPICS.LOGS,
+                CONSTANTS.TOPICS.PLAYLISTS,
+                CONSTANTS.TOPICS.SCHEDULE,
+                CONSTANTS.TOPICS.LIBRARY,
+                CONSTANTS.TOPICS.QUEUE,
+                CONSTANTS.TOPICS.PLAYLIST_DETAILS,
+                CONSTANTS.TOPICS.DEPLOY_RESULT,
+                CONSTANTS.TOPICS.ROUTINE,
+                CONSTANTS.TOPICS.HISTORY,
+                CONSTANTS.TOPICS.USERS
+            ];
+            subscribeTopics.forEach(topic=>{
+                Mqtt.client.subscribe(topic,{qos:1},(err,granted)=>{
+                    if(err){
+                        Logger.log('Subscribe failed: '+topic+' — '+(err.message||String(err)));
+                        return;
+                    }
+                    if(!Array.isArray(granted) || !granted.length || granted.some(g=>g.qos===128)){
+                        Logger.log('Broker rejected subscription: '+topic+' — '+JSON.stringify(granted||[]));
+                        return;
+                    }
+                    Logger.log('Subscribed: '+topic+' (QoS '+granted[0].qos+')');
+                });
+            });
             Mqtt.send('get_status');
             Logger.log('MQTT connected; subscriptions requested.');
         });
