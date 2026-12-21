@@ -360,7 +360,8 @@
                 <div class="bg-gray-900 p-3 rounded-xl border border-gray-700">
                     <div class="flex items-center justify-between mb-2"><h2 class="font-bold text-white text-sm">Operating History (last 60 days)</h2><button onclick="HistoryView.load()" class="bg-blue-700 px-3 py-1 rounded text-xs">Refresh</button></div>
                     <p class="text-[10px] text-gray-400 mb-3">Only confirmed equipment feedback transitions are shown as operating sessions. Read-only polling and status requests are excluded.</p>
-                    <div class="overflow-x-auto"><table class="w-full text-left text-[11px] text-gray-300"><thead class="bg-gray-800"><tr><th class="p-2">Equipment</th><th class="p-2">Started</th><th class="p-2">Stopped</th><th class="p-2">Duration</th><th class="p-2">Source</th></tr></thead><tbody id="history-sessions"></tbody></table></div>
+                    <div class="overflow-x-auto"><table class="w-full text-left text-[11px] text-gray-300"><thead class="bg-gray-800"><tr><th class="p-2">Equipment</th><th class="p-2">Started</th><th class="p-2">Stopped</th><th class="p-2">Duration</th><th class="p-2">Source</th><th class="p-2">User</th></tr></thead><tbody id="history-sessions"></tbody></table></div>
+                    <div id="history-timeline" class="mt-4 space-y-2"></div>
                     <div id="history-empty" class="text-center text-xs text-gray-500 py-5">No operating records received yet.</div>
                 </div>
                 <div class="bg-gray-900 p-3 rounded-xl border border-gray-700"><h3 class="font-bold text-white text-xs mb-2">Meaningful Commands</h3><div class="overflow-x-auto"><table class="w-full text-left text-[10px] text-gray-300"><thead class="bg-gray-800"><tr><th class="p-2">Time</th><th class="p-2">Action</th><th class="p-2">Equipment</th><th class="p-2">User</th><th class="p-2">Source</th></tr></thead><tbody id="history-commands"></tbody></table></div></div>
@@ -369,7 +370,7 @@
             <!-- USER DIRECTORY -->
             <div id="view-users" class="hidden-view space-y-3 max-w-3xl mx-auto">
                 <div class="bg-gray-900 p-3 rounded-xl border border-gray-700"><div class="flex justify-between items-center mb-3"><h2 class="font-bold text-white text-sm">User Management</h2><button onclick="UserAdmin.load()" class="bg-blue-700 px-3 py-1 rounded text-xs">Refresh</button></div>
-                    <p class="text-[10px] text-yellow-400 mb-3">User directory only. These accounts are recorded in SQLite; they do not yet replace the existing browser login. Secure login enforcement will be added in the later security phase.</p>
+                    <p class="text-[10px] text-yellow-400 mb-3">SQLite user directory only — these accounts do NOT authenticate this browser or restrict MQTT commands. Current browser login and MQTT credentials are client-side/shared; do not treat the username shown in history as verified identity.</p>
                     <input id="user-oldname" type="hidden"><div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input id="user-name" placeholder="Username" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white">
                     <input id="user-password" type="password" placeholder="Password (required for new user)" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white">
@@ -598,50 +599,70 @@ const Logger = {
 // MQTT
 // =============================================================================
 const Mqtt = {
-    client: null, isConnected: false,
+    client: null, isConnected: false, reconnectAttempts: 0,
     connect: () => {
         const user=sessionStorage.getItem('mqtt_user'), pass=sessionStorage.getItem('mqtt_pass');
-        Mqtt.client = mqtt.connect(CONSTANTS.BROKER,{username:user,password:pass,clientId:"farmos_"+Math.random().toString(16).substr(2,8)});
-        Mqtt.client.on('connect',()=>{
-            Mqtt.isConnected=true; Mqtt.updateStatusUI(true);
-            Object.values(CONSTANTS.TOPICS).forEach(t=>Mqtt.client.subscribe(t));
-            Mqtt.send('get_status'); Logger.log("System Connected");
+        if (!user || !pass) { Logger.log('MQTT credentials are missing; please log in again.'); return; }
+        if (Mqtt.client) { try { Mqtt.client.end(true); } catch (_) {} }
+        Mqtt.isConnected=false;
+        Mqtt.client = mqtt.connect(CONSTANTS.BROKER,{
+            username:user,password:pass,
+            clientId:'farmos_'+Math.random().toString(16).slice(2,10),
+            clean:true,connectTimeout:10000,reconnectPeriod:3000,
+            keepalive:30
         });
+        Mqtt.client.on('connect',()=>{
+            Mqtt.isConnected=true; Mqtt.reconnectAttempts=0; Mqtt.updateStatusUI(true);
+            Object.values(CONSTANTS.TOPICS).forEach(t=>Mqtt.client.subscribe(t,{qos:1},err=>{
+                if(err) Logger.log('Subscribe failed: '+t+' — '+err.message);
+            }));
+            Mqtt.send('get_status');
+            Logger.log('MQTT connected; subscriptions requested.');
+        });
+        Mqtt.client.on('reconnect',()=>{ Mqtt.reconnectAttempts++; Logger.log('MQTT reconnecting ('+Mqtt.reconnectAttempts+')…'); });
+        Mqtt.client.on('close',()=>{ Mqtt.isConnected=false; Mqtt.updateStatusUI(false); });
+        Mqtt.client.on('offline',()=>{ Mqtt.isConnected=false; Mqtt.updateStatusUI(false); Logger.log('MQTT offline; waiting for reconnect.'); });
+        Mqtt.client.on('error',e=>{ Logger.log('MQTT error: '+(e && e.message ? e.message : e)); });
         Mqtt.client.on('message',(topic,payload)=>{
             try {
-                const s=payload.toString();
-                if (topic===CONSTANTS.TOPICS.LOGS) { Logger.log("LOG: "+s); return; }
-                const d=JSON.parse(s);
-                if      (topic===CONSTANTS.TOPICS.STATUS)          { ControlPanel.updateUI(d); Diagnostics.updateUI(d); MusicPlayer.updateUI(d); Logger.log("Status Updated"); }
-                else if (topic===CONSTANTS.TOPICS.PLAYLISTS)       { DATA.playlists=d; MusicPlayer.renderPlaylists(d); }
-                else if (topic===CONSTANTS.TOPICS.SCHEDULE)        { Scheduler.renderTable(d); }
-                else if (topic===CONSTANTS.TOPICS.ROUTINE)         { Routine.renderTable(d); }
-                else if (topic===CONSTANTS.TOPICS.LIBRARY)         {
+                const raw=payload.toString();
+                if (topic===CONSTANTS.TOPICS.LOGS) { Logger.log('LOG: '+raw); return; }
+                const d=JSON.parse(raw);
+                if      (topic===CONSTANTS.TOPICS.STATUS)           { ControlPanel.updateUI(d); Diagnostics.updateUI(d); MusicPlayer.updateUI(d); }
+                else if (topic===CONSTANTS.TOPICS.PLAYLISTS)        { DATA.playlists=d; MusicPlayer.renderPlaylists(d); }
+                else if (topic===CONSTANTS.TOPICS.SCHEDULE)         { Scheduler.renderTable(d); }
+                else if (topic===CONSTANTS.TOPICS.ROUTINE)          { Routine.renderTable(d); }
+                else if (topic===CONSTANTS.TOPICS.LIBRARY)          {
                     DATA.libraryCache=d; MusicPlayer.searchLibrary();
-                    // Re-populate song dropdown in scheduler/routine if currently showing song type
-                    const _st=document.getElementById('sched-type');
-                    if(_st && _st.value==='song') Scheduler.updateDeviceList();
-                    const _rt=document.getElementById('rt-type');
-                    if(_rt && _rt.value==='song') Routine.updateDeviceList();
+                    const st=document.getElementById('sched-type'); if(st && st.value==='song') Scheduler.updateDeviceList();
+                    const rt=document.getElementById('rt-type'); if(rt && rt.value==='song') Routine.updateDeviceList();
                 }
-                else if (topic===CONSTANTS.TOPICS.QUEUE)           { MusicPlayer.renderQueue(d); }
-                else if (topic===CONSTANTS.TOPICS.PLAYLIST_DETAILS){ MusicPlayer.openEditModal(d); }
-                else if (topic===CONSTANTS.TOPICS.DEPLOY_RESULT)   { Deploy.handleResult(d); }
-                else if (topic===CONSTANTS.TOPICS.HISTORY)         { HistoryView.render(d); }
-                else if (topic===CONSTANTS.TOPICS.USERS)           { UserAdmin.render(d); }
-            } catch(e){ console.error("Parse Error",e); }
+                else if (topic===CONSTANTS.TOPICS.QUEUE)            { MusicPlayer.renderQueue(d); }
+                else if (topic===CONSTANTS.TOPICS.PLAYLIST_DETAILS) { MusicPlayer.openEditModal(d); }
+                else if (topic===CONSTANTS.TOPICS.DEPLOY_RESULT)    { Deploy.handleResult(d); }
+                else if (topic===CONSTANTS.TOPICS.HISTORY)          { HistoryView.render(d); }
+                else if (topic===CONSTANTS.TOPICS.USERS)            { UserAdmin.render(d); }
+            } catch(e) { Logger.log('Invalid MQTT payload on '+topic+': '+e.message); }
         });
-        Mqtt.client.on('offline',()=>{ Mqtt.updateStatusUI(false); Logger.log("Connection Lost"); });
     },
     send: (action,data={}) => {
-        if (!Mqtt.isConnected) return;
-        Mqtt.client.publish(CONSTANTS.TOPICS.CMD, JSON.stringify({type:"mqtt_command",data:{action,username:sessionStorage.getItem('farm_username')||'unknown',...data}}));
-        if (action!=='get_status') { Logger.log(`SENT: ${action} ${JSON.stringify(data)}`); App.showToast('Sent'); }
+        if (!Mqtt.client || !Mqtt.isConnected || !Mqtt.client.connected) {
+            Logger.log('NOT SENT — MQTT is disconnected ('+action+').');
+            App.showToast('Offline — not sent'); return false;
+        }
+        const packet={type:'mqtt_command',data:{action,username:sessionStorage.getItem('farm_username')||'unknown',...data}};
+        Mqtt.client.publish(CONSTANTS.TOPICS.CMD,JSON.stringify(packet),{qos:1},err=>{
+            if(err) Logger.log('MQTT publish failed: '+err.message);
+        });
+        if (!['get_status','get_history','list_users'].includes(action)) Logger.log('SENT: '+action+' '+JSON.stringify(data));
+        if (!['get_status','get_history','list_users'].includes(action)) App.showToast('Command sent');
+        return true;
     },
-    updateStatusUI: (online) => {
+    updateStatusUI: online => {
         const dot=document.getElementById('global-status-dot'), txt=document.getElementById('global-status-text');
-        if (online) { dot.className='w-1.5 h-1.5 rounded-full bg-green-500 status-dot-pulse'; txt.innerText='Connected'; txt.classList.add('text-green-400'); }
-        else        { dot.className='w-1.5 h-1.5 rounded-full bg-red-500';                    txt.innerText='Offline';   txt.classList.remove('text-green-400'); }
+        if(!dot || !txt) return;
+        if(online){dot.className='w-1.5 h-1.5 rounded-full bg-green-500 status-dot-pulse';txt.innerText='Connected';txt.classList.add('text-green-400');}
+        else{dot.className='w-1.5 h-1.5 rounded-full bg-red-500';txt.innerText='Offline';txt.classList.remove('text-green-400');}
     }
 };
 
@@ -916,26 +937,54 @@ const Routine = {
 // =============================================================================
 // DEPLOY
 // =============================================================================
+const FarmUI = {
+    esc: value => String(value===null || value===undefined ? '' : value).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch])),
+    date: value => { if(!value) return '—'; const d=new Date(value); return Number.isNaN(d.getTime()) ? FarmUI.esc(value) : d.toLocaleString(); }
+};
+
 const HistoryView = {
     load: () => Mqtt.send('get_history'),
-    fmt: v => v ? new Date(v).toLocaleString() : 'Still running',
-    duration: s => { if(s===null || s===undefined) return 'Running'; s=Math.max(0,Number(s)); return `${Math.floor(s/3600)}h ${Math.floor((s%3600)/60)}m ${s%60}s`; },
+    fmt: v => v ? FarmUI.date(v) : 'Still running',
+    duration: s => {
+        if(s===null || s===undefined) return 'Running';
+        s=Math.max(0,Math.floor(Number(s)||0));
+        return `${Math.floor(s/3600)}h ${Math.floor((s%3600)/60)}m ${s%60}s`;
+    },
     render: d => {
-        const rows=d.sessions||[], body=document.getElementById('history-sessions');
-        body.innerHTML=rows.map(r=>`<tr class="border-b border-gray-800"><td class="p-2">${r.equipment_type}: ${r.equipment_name}</td><td class="p-2">${HistoryView.fmt(r.started_at)}</td><td class="p-2">${HistoryView.fmt(r.stopped_at)}</td><td class="p-2">${HistoryView.duration(r.duration_seconds)}</td><td class="p-2">${r.source||'feedback'}</td></tr>`).join('');
+        const rows=Array.isArray(d.sessions)?d.sessions:[], body=document.getElementById('history-sessions');
+        body.innerHTML=rows.map(r=>`<tr class="border-b border-gray-800"><td class="p-2">${FarmUI.esc(r.equipment_type)}: ${FarmUI.esc(r.equipment_name)}</td><td class="p-2">${HistoryView.fmt(r.started_at)}</td><td class="p-2">${HistoryView.fmt(r.stopped_at)}</td><td class="p-2">${HistoryView.duration(r.duration_seconds)}</td><td class="p-2">${FarmUI.esc(r.source||'feedback')}</td><td class="p-2">${FarmUI.esc(r.username||'—')}</td></tr>`).join('');
         document.getElementById('history-empty').style.display=rows.length?'none':'block';
-        document.getElementById('history-commands').innerHTML=(d.commands||[]).map(r=>`<tr class="border-b border-gray-800"><td class="p-2">${HistoryView.fmt(r.event_time)}</td><td class="p-2">${r.action}</td><td class="p-2">${r.equipment||'-'}</td><td class="p-2">${r.username||'unknown'}</td><td class="p-2">${r.source||'remote'}</td></tr>`).join('');
+        const now=Date.now();
+        const durations=rows.map(r=>r.duration_seconds===null || r.duration_seconds===undefined ? Math.max(0,(now-new Date(r.started_at).getTime())/1000) : Math.max(0,Number(r.duration_seconds)||0));
+        const max=Math.max(1,...durations);
+        document.getElementById('history-timeline').innerHTML=rows.slice(0,30).map((r,i)=>{
+            const pct=Math.max(3,Math.min(100,durations[i]/max*100));
+            const label=`${r.equipment_type||'Equipment'}: ${r.equipment_name||'Unknown'}`;
+            return `<div class="bg-gray-800/70 rounded p-2"><div class="flex flex-wrap justify-between gap-1 text-[10px]"><span class="text-gray-200 font-semibold">${FarmUI.esc(label)}</span><span class="text-gray-400">${FarmUI.esc(r.source||'feedback')} · ${FarmUI.esc(r.username||'—')} · ${HistoryView.duration(r.duration_seconds)}</span></div><div class="h-2 bg-gray-700 rounded mt-2 overflow-hidden"><div class="h-full bg-emerald-500 rounded" style="width:${pct}%"></div></div><div class="text-[9px] text-gray-500 mt-1">${HistoryView.fmt(r.started_at)} → ${HistoryView.fmt(r.stopped_at)}</div></div>`;
+        }).join('');
+        document.getElementById('history-commands').innerHTML=(d.commands||[]).map(r=>`<tr class="border-b border-gray-800"><td class="p-2">${HistoryView.fmt(r.event_time)}</td><td class="p-2">${FarmUI.esc(r.action)}</td><td class="p-2">${FarmUI.esc(r.equipment||'-')}</td><td class="p-2">${FarmUI.esc(r.username||'unknown')}</td><td class="p-2">${FarmUI.esc(r.source||'remote')}</td></tr>`).join('');
+        if(d.error) Logger.log('History error: '+d.error);
     }
 };
 
 const UserAdmin = {
     load: () => Mqtt.send('list_users'),
-    clear: () => { ['user-oldname','user-name','user-password'].forEach(id=>document.getElementById(id).value=''); document.getElementById('user-role').value='Operator'; document.getElementById('user-enabled').value='1'; },
-    save: () => { const old=document.getElementById('user-oldname').value; Mqtt.send('save_user',{old_username:old||null,username:document.getElementById('user-name').value,password:document.getElementById('user-password').value,role:document.getElementById('user-role').value,enabled:document.getElementById('user-enabled').value==='1'}); },
+    clear: () => { ['user-oldname','user-name','user-password'].forEach(id=>document.getElementById(id).value=''); document.getElementById('user-role').value='Operator'; document.getElementById('user-enabled').value='1'; document.getElementById('user-message').textContent=''; },
+    save: () => {
+        const old=document.getElementById('user-oldname').value, username=document.getElementById('user-name').value.trim(), password=document.getElementById('user-password').value;
+        if(!username){document.getElementById('user-message').textContent='Enter a username.';return;}
+        if(!old && !password){document.getElementById('user-message').textContent='A password is required for a new user.';return;}
+        const sent=Mqtt.send('save_user',{old_username:old||null,username,password,role:document.getElementById('user-role').value,enabled:document.getElementById('user-enabled').value==='1'});
+        if(sent) document.getElementById('user-message').textContent='Save request sent. Check the returned user list for confirmation.';
+    },
     edit: name => { const u=UserAdmin.cache.find(x=>x.username===name); if(!u)return; document.getElementById('user-oldname').value=u.username; document.getElementById('user-name').value=u.username; document.getElementById('user-password').value=''; document.getElementById('user-role').value=u.role; document.getElementById('user-enabled').value=String(u.enabled); document.getElementById('user-message').textContent='Editing '+u.username+'. Leave password blank to keep existing password.'; },
     remove: name => { if(confirm('Delete user '+name+'?')) Mqtt.send('delete_user',{username:name}); },
     cache: [],
-    render: response => { const ok=Array.isArray(response); const users=ok?response:(response.users||[]); UserAdmin.cache=users; if(!ok && response.message) document.getElementById('user-message').textContent=response.message; document.getElementById('users-list').innerHTML=users.map(u=>`<div class="flex items-center justify-between gap-2 bg-gray-800 rounded p-2"><div><div class="text-xs text-white font-bold">${u.username}</div><div class="text-[10px] text-gray-400">${u.role} · ${u.enabled?'Enabled':'Disabled'}</div></div><div class="flex gap-1"><button onclick="UserAdmin.edit('${u.username}')" class="bg-blue-700 px-2 py-1 rounded text-[10px]">Edit</button><button onclick="UserAdmin.remove('${u.username}')" class="bg-red-800 px-2 py-1 rounded text-[10px]">Delete</button></div></div>`).join(''); }
+    render: response => {
+        const ok=Array.isArray(response), users=ok?response:(response.users||[]); UserAdmin.cache=users;
+        document.getElementById('user-message').textContent=(!ok && response.message)?response.message:`${users.length} user(s) loaded.`;
+        document.getElementById('users-list').innerHTML=users.map(u=>`<div class="flex items-center justify-between gap-2 bg-gray-800 rounded p-2"><div><div class="text-xs text-white font-bold">${FarmUI.esc(u.username)}</div><div class="text-[10px] text-gray-400">${FarmUI.esc(u.role)} · ${u.enabled?'Enabled':'Disabled'}</div></div><div class="flex gap-1"><button data-username="${FarmUI.esc(u.username)}" onclick="UserAdmin.edit(this.dataset.username)" class="bg-blue-700 px-2 py-1 rounded text-[10px]">Edit</button><button data-username="${FarmUI.esc(u.username)}" onclick="UserAdmin.remove(this.dataset.username)" class="bg-red-800 px-2 py-1 rounded text-[10px]">Delete</button></div></div>`).join('');
+    }
 };
 
 const Deploy = {
