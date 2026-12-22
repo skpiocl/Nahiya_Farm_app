@@ -370,10 +370,10 @@
             <!-- USER DIRECTORY -->
             <div id="view-users" class="hidden-view space-y-3 max-w-3xl mx-auto">
                 <div class="bg-gray-900 p-3 rounded-xl border border-gray-700"><div class="flex justify-between items-center mb-3"><h2 class="font-bold text-white text-sm">User Management</h2><button onclick="UserAdmin.load()" class="bg-blue-700 px-3 py-1 rounded text-xs">Refresh</button></div>
-                    <p class="text-[10px] text-yellow-400 mb-3">SQLite user directory only — these accounts do NOT authenticate this browser or restrict MQTT commands. Current browser login and MQTT credentials are client-side/shared; do not treat the username shown in history as verified identity.</p>
+                    <p class="text-[10px] text-yellow-400 mb-2">Phase 1 directory only: these accounts do not yet authenticate this browser or restrict MQTT commands. HTTPS authentication and Cloudflare Tunnel are deferred to Phase 2.</p><p class="text-[10px] text-gray-400 mb-3">Passwords are stored as salted PBKDF2-SHA256 hashes. Use at least 8 characters. Leave password blank while editing to keep it unchanged. The last enabled Administrator cannot be disabled, demoted or deleted.</p>
                     <input id="user-oldname" type="hidden"><div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input id="user-name" placeholder="Username" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white">
-                    <input id="user-password" type="password" placeholder="Password (required for new user)" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white">
+                    <input id="user-password" type="password" placeholder="Password (8+ chars; blank keeps existing)" minlength="8" autocomplete="new-password" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white">
                     <select id="user-role" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white"><option>Operator</option><option>Administrator</option></select>
                     <select id="user-enabled" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white"><option value="1">Enabled</option><option value="0">Disabled</option></select></div>
                     <div class="flex gap-2 mt-3"><button onclick="UserAdmin.save()" class="bg-green-700 px-4 py-2 rounded text-xs font-bold">Save User</button><button onclick="UserAdmin.clear()" class="bg-gray-700 px-4 py-2 rounded text-xs">Clear</button></div><div id="user-message" class="text-xs mt-2 text-gray-400"></div>
@@ -616,10 +616,18 @@ const Mqtt = {
             // Subscribe only to topics on which the browser receives data.
             // farm/commands is publish-only from this page and is intentionally excluded.
             const subscribeTopics = [
-                "farm/status/#",
+                CONSTANTS.TOPICS.STATUS,
                 CONSTANTS.TOPICS.LOGS,
-                CONSTANTS.TOPICS.DEPLOY_RESULT
-                ];
+                CONSTANTS.TOPICS.PLAYLISTS,
+                CONSTANTS.TOPICS.SCHEDULE,
+                CONSTANTS.TOPICS.LIBRARY,
+                CONSTANTS.TOPICS.QUEUE,
+                CONSTANTS.TOPICS.PLAYLIST_DETAILS,
+                CONSTANTS.TOPICS.DEPLOY_RESULT,
+                CONSTANTS.TOPICS.ROUTINE,
+                CONSTANTS.TOPICS.HISTORY,
+                CONSTANTS.TOPICS.USERS
+            ];
             subscribeTopics.forEach(topic=>{
                 Mqtt.client.subscribe(topic,{qos:1},(err,granted)=>{
                     if(err){
