@@ -370,10 +370,9 @@
             <!-- USER DIRECTORY -->
             <div id="view-users" class="hidden-view space-y-3 max-w-3xl mx-auto">
                 <div class="bg-gray-900 p-3 rounded-xl border border-gray-700"><div class="flex justify-between items-center mb-3"><h2 class="font-bold text-white text-sm">User Management</h2><button onclick="UserAdmin.load()" class="bg-blue-700 px-3 py-1 rounded text-xs">Refresh</button></div>
-                    <p class="text-[10px] text-yellow-400 mb-2">Phase 1 directory only: these accounts do not yet authenticate this browser or restrict MQTT commands. HTTPS authentication and Cloudflare Tunnel are deferred to Phase 2.</p><p class="text-[10px] text-gray-400 mb-3">Passwords are stored as salted PBKDF2-SHA256 hashes. Use at least 8 characters. Leave password blank while editing to keep it unchanged. The last enabled Administrator cannot be disabled, demoted or deleted.</p>
                     <input id="user-oldname" type="hidden"><div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input id="user-name" placeholder="Username" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white">
-                    <input id="user-password" type="password" placeholder="Password (8+ chars; blank keeps existing)" minlength="8" autocomplete="new-password" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white">
+                    <input id="user-password" type="password" placeholder="Password (blank keeps existing when editing)" autocomplete="new-password" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white">
                     <select id="user-role" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white"><option>Operator</option><option>Administrator</option></select>
                     <select id="user-enabled" class="bg-gray-800 border border-gray-700 rounded p-2 text-xs text-white"><option value="1">Enabled</option><option value="0">Disabled</option></select></div>
                     <div class="flex gap-2 mt-3"><button onclick="UserAdmin.save()" class="bg-green-700 px-4 py-2 rounded text-xs font-bold">Save User</button><button onclick="UserAdmin.clear()" class="bg-gray-700 px-4 py-2 rounded text-xs">Clear</button></div><div id="user-message" class="text-xs mt-2 text-gray-400"></div>
@@ -993,22 +992,52 @@ const HistoryView = {
 };
 
 const UserAdmin = {
-    load: () => Mqtt.send('list_users'),
+    pendingAction: null,
+    load: () => {
+        const sent=Mqtt.send('list_users');
+        if(sent) document.getElementById('user-message').textContent='Refreshing user list...';
+        return sent;
+    },
     clear: () => { ['user-oldname','user-name','user-password'].forEach(id=>document.getElementById(id).value=''); document.getElementById('user-role').value='Operator'; document.getElementById('user-enabled').value='1'; document.getElementById('user-message').textContent=''; },
     save: () => {
         const old=document.getElementById('user-oldname').value, username=document.getElementById('user-name').value.trim(), password=document.getElementById('user-password').value;
         if(!username){document.getElementById('user-message').textContent='Enter a username.';return;}
-        if(!old && !password){document.getElementById('user-message').textContent='A password is required for a new user.';return;}
+        if(!old && !password){document.getElementById('user-message').textContent='A non-empty password is required for a new user.';return;}
+        UserAdmin.pendingAction='save';
         const sent=Mqtt.send('save_user',{old_username:old||null,username,password,role:document.getElementById('user-role').value,enabled:document.getElementById('user-enabled').value==='1'});
-        if(sent) document.getElementById('user-message').textContent='Save request sent. Check the returned user list for confirmation.';
+        if(sent) document.getElementById('user-message').textContent='Save request sent. Waiting for the Pi to confirm...';
+        else UserAdmin.pendingAction=null;
     },
-    edit: name => { const u=UserAdmin.cache.find(x=>x.username===name); if(!u)return; document.getElementById('user-oldname').value=u.username; document.getElementById('user-name').value=u.username; document.getElementById('user-password').value=''; document.getElementById('user-role').value=u.role; document.getElementById('user-enabled').value=String(u.enabled); document.getElementById('user-message').textContent='Editing '+u.username+'. Leave password blank to keep existing password.'; },
-    remove: name => { if(confirm('Delete user '+name+'?')) Mqtt.send('delete_user',{username:name}); },
+    edit: name => {
+        const u=UserAdmin.cache.find(x=>x.username===name); if(!u)return;
+        if(Number(u.is_super_admin)===1){document.getElementById('user-message').textContent='The Super Admin account is protected and cannot be edited here.';return;}
+        document.getElementById('user-oldname').value=u.username; document.getElementById('user-name').value=u.username; document.getElementById('user-password').value=''; document.getElementById('user-role').value=u.role; document.getElementById('user-enabled').value=String(u.enabled); document.getElementById('user-message').textContent='Editing '+u.username+'. Leave password blank to keep existing password.';
+    },
+    remove: name => {
+        const u=UserAdmin.cache.find(x=>x.username===name);
+        if(u && Number(u.is_super_admin)===1){document.getElementById('user-message').textContent='The Super Admin account is protected and cannot be deleted here.';return;}
+        if(confirm('Delete user '+name+'?')){
+            UserAdmin.pendingAction='delete';
+            if(!Mqtt.send('delete_user',{username:name})) UserAdmin.pendingAction=null;
+            else document.getElementById('user-message').textContent='Delete request sent. Waiting for the Pi to confirm...';
+        }
+    },
     cache: [],
     render: response => {
-        const ok=Array.isArray(response), users=ok?response:(response.users||[]); UserAdmin.cache=users;
-        document.getElementById('user-message').textContent=(!ok && response.message)?response.message:`${users.length} user(s) loaded.`;
-        document.getElementById('users-list').innerHTML=users.map(u=>`<div class="flex items-center justify-between gap-2 bg-gray-800 rounded p-2"><div><div class="text-xs text-white font-bold">${FarmUI.esc(u.username)}</div><div class="text-[10px] text-gray-400">${FarmUI.esc(u.role)} · ${u.enabled?'Enabled':'Disabled'}</div></div><div class="flex gap-1"><button data-username="${FarmUI.esc(u.username)}" onclick="UserAdmin.edit(this.dataset.username)" class="bg-blue-700 px-2 py-1 rounded text-[10px]">Edit</button><button data-username="${FarmUI.esc(u.username)}" onclick="UserAdmin.remove(this.dataset.username)" class="bg-red-800 px-2 py-1 rounded text-[10px]">Delete</button></div></div>`).join('');
+        const ok=Array.isArray(response), users=ok?response:(response && Array.isArray(response.users)?response.users:[]);
+        UserAdmin.cache=users;
+        const message=(!ok && response && response.message)?response.message:
+            (UserAdmin.pendingAction==='save'?'Save confirmed. ':UserAdmin.pendingAction==='delete'?'Delete confirmed. ':'')+`${users.length} user(s) loaded.`;
+        document.getElementById('user-message').textContent=message;
+        UserAdmin.pendingAction=null;
+        document.getElementById('users-list').innerHTML=users.map(u=>{
+            const protectedUser=Number(u.is_super_admin)===1;
+            const status=Number(u.enabled)===1 || u.enabled===true?'Enabled':'Disabled';
+            const controls=protectedUser
+                ? '<span class="text-[10px] text-green-400 font-bold">PROTECTED · NO EDIT / DELETE</span>'
+                : `<div class="flex gap-1"><button data-username="${FarmUI.esc(u.username)}" onclick="UserAdmin.edit(this.dataset.username)" class="bg-blue-700 px-2 py-1 rounded text-[10px]">Edit</button><button data-username="${FarmUI.esc(u.username)}" onclick="UserAdmin.remove(this.dataset.username)" class="bg-red-800 px-2 py-1 rounded text-[10px]">Delete</button></div>`;
+            return `<div class="flex items-center justify-between gap-2 bg-gray-800 rounded p-2"><div><div class="text-xs text-white font-bold">${FarmUI.esc(u.username)} ${protectedUser?'<span class="text-green-400">★ SUPER ADMIN</span>':''}</div><div class="text-[10px] text-gray-400">${FarmUI.esc(u.role)} · ${status}</div></div>${controls}</div>`;
+        }).join('') || '<div class="text-xs text-gray-400 py-2">No users were returned by the Pi.</div>';
     }
 };
 
