@@ -358,9 +358,8 @@
             <!-- OPERATING HISTORY -->
             <div id="view-history" class="hidden-view space-y-3 max-w-5xl mx-auto">
                 <div class="bg-gray-900 p-3 rounded-xl border border-gray-700">
-                    <div class="flex items-center justify-between mb-2"><h2 class="font-bold text-white text-sm">Operating History (last 60 days)</h2><button onclick="HistoryView.load()" class="bg-blue-700 px-3 py-1 rounded text-xs">Refresh</button></div>
-                    <p class="text-[10px] text-gray-400 mb-3">Only confirmed equipment feedback transitions are shown as operating sessions. Read-only polling and status requests are excluded.</p>
-                    <div class="overflow-x-auto"><table class="w-full text-left text-[11px] text-gray-300"><thead class="bg-gray-800"><tr><th class="p-2">Equipment</th><th class="p-2">Started</th><th class="p-2">Stopped</th><th class="p-2">Duration</th><th class="p-2">Source</th><th class="p-2">User</th></tr></thead><tbody id="history-sessions"></tbody></table></div>
+                    <div class="flex items-center justify-between mb-2"><button onclick="HistoryView.load()" class="bg-blue-700 px-3 py-1 rounded text-xs">Refresh</button></div>
+                                   <div class="overflow-x-auto"><table class="w-full text-left text-[11px] text-gray-300"><thead class="bg-gray-800"><tr><th class="p-2">Equipment</th><th class="p-2">Started</th><th class="p-2">Stopped</th><th class="p-2">Duration</th><th class="p-2">Source</th><th class="p-2">User</th></tr></thead><tbody id="history-sessions"></tbody></table></div>
                     <div id="history-timeline" class="mt-4 space-y-2"></div>
                     <div id="history-empty" class="text-center text-xs text-gray-500 py-5">No operating records received yet.</div>
                 </div>
