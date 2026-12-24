@@ -65,8 +65,6 @@
         <input type="text"     id="login-user" placeholder="Username" class="w-full bg-gray-700 text-white p-3 rounded-lg mb-3">
         <input type="password" id="login-pass" placeholder="Password"      class="w-full bg-gray-700 text-white p-3 rounded-lg mb-6">
         <button onclick="App.attemptLogin()" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-lg">Access System</button>
-        <p id="login-progress" role="status" aria-live="polite" class="text-blue-300 text-sm mt-3 hidden"></p>
-        <button id="login-cancel" onclick="LoginAuth.cancel()" class="hidden text-gray-300 text-sm mt-3 underline">Cancel login</button>
         <p id="login-error" class="text-red-500 text-sm mt-3 hidden">Invalid Credentials</p>
     </div>
 </div>
@@ -537,112 +535,56 @@ let channelToInputMap = {}, reverseRelayMap = {};
 // Login responses reuse farm/status/users; no new broker subscription is added.
 // =============================================================================
 const LoginAuth = {
-    client:null, timer:null, retryTimer:null, requestId:null, pending:false, generation:0,
-    CONNECT_TIMEOUT:15000, SUB_TIMEOUT:10000, PING_TIMEOUT:5000, AUTH_TIMEOUT:5000, RETRY:5000,
-    status(text) {
-        const el=document.getElementById('login-progress'); el.textContent=text; el.classList.remove('hidden');
+    client: null, timer: null, requestId: null, pending: false,
+    finish: (ok, profile, message) => {
+        if (LoginAuth.timer) clearTimeout(LoginAuth.timer);
+        LoginAuth.timer=null; LoginAuth.pending=false;
+        const client=LoginAuth.client; LoginAuth.client=null;
+        if (client) { try { client.end(true); } catch (_) {} }
+        if (ok && profile) App.completeLogin(profile);
+        else {
+            const error=document.getElementById('login-error');
+            error.textContent=message || 'Invalid username or password, or account disabled.';
+            error.classList.remove('hidden');
+            document.getElementById('login-pass').value='';
+        }
     },
-    clearTimer() { if(this.timer) clearTimeout(this.timer); this.timer=null; },
-    closeClient() { const c=this.client; this.client=null; if(c) try{c.end(true);}catch(_){} },
-    finish(ok, profile, message, clearPassword=false) {
-        if(!this.pending) return;
-        this.pending=false; this.generation++; this.clearTimer();
-        if(this.retryTimer) clearTimeout(this.retryTimer); this.retryTimer=null;
-        this.closeClient();
-        document.getElementById('login-cancel').classList.add('hidden');
-        document.getElementById('login-progress').classList.add('hidden');
-        if(ok && profile) { App.completeLogin(profile); return; }
-        const e=document.getElementById('login-error'); e.textContent=message; e.classList.remove('hidden');
-        if(clearPassword) document.getElementById('login-pass').value='';
-    },
-    cancel() { this.finish(false,null,'Login cancelled.'); },
-    authenticate(username,password) {
-        if(this.pending) return;
-        this.pending=true; this.username=username; this.password=password; this.attempt=0;
-        this.lastError=''; this.generation++;
-        document.getElementById('login-error').classList.add('hidden');
-        document.getElementById('login-cancel').classList.remove('hidden');
-        this.connectAttempt();
-    },
-    retry(reason, reconnect=false) {
-        if(!this.pending) return;
-        this.clearTimer(); this.lastError=reason;
-        if(this.retryTimer) return;
-        if(reconnect) { this.generation++; this.closeClient(); }
-        this.status(reason+' — retrying in 5 seconds (attempt '+this.attempt+').');
-        this.retryTimer=setTimeout(()=>{
-            this.retryTimer=null;
-            if(!this.pending) return;
-            if(reconnect || !this.client || !this.client.connected) this.connectAttempt();
-            else this.ping();
-        },this.RETRY);
-    },
-    connectAttempt() {
-        if(!this.pending) return;
-        this.attempt++; this.requestId=null;
-        const gen=++this.generation; const current=()=>this.pending && this.generation===gen;
-        this.closeClient();
-        this.status('Connecting to MQTT broker — attempt '+this.attempt+(this.lastError?' (last error: '+this.lastError+')':''));
+    authenticate: (username,password) => {
+        if (LoginAuth.pending) return;
+        LoginAuth.pending=true;
+        const error=document.getElementById('login-error');
+        error.textContent='Connecting and checking database credentials…'; error.classList.remove('hidden');
         const broker=CONSTANTS.AUTH_MAP.admin;
+        const requestId='login_'+Date.now().toString(36)+'_'+Math.random().toString(16).slice(2,8);
+        LoginAuth.requestId=requestId;
         try {
-            const c=mqtt.connect(CONSTANTS.BROKER,{
+            const client=mqtt.connect(CONSTANTS.BROKER,{
                 username:atob(broker.u),password:atob(broker.p),
                 clientId:'farmos_login_'+Math.random().toString(16).slice(2,10),
-                clean:true,connectTimeout:this.CONNECT_TIMEOUT,reconnectPeriod:0,keepalive:30
+                clean:true,connectTimeout:10000,reconnectPeriod:0,keepalive:30
             });
-            this.client=c;
-            this.timer=setTimeout(()=>{if(current())this.retry('MQTT connection timed out',true);},this.CONNECT_TIMEOUT);
-            c.on('connect',()=>{
-                if(!current())return;
-                this.clearTimer(); this.status('MQTT connected — subscribing for replies.');
-                let done=false;
-                this.timer=setTimeout(()=>{if(current()&&!done)this.retry('Subscription timed out',true);},this.SUB_TIMEOUT);
-                c.subscribe(CONSTANTS.TOPICS.USERS,{qos:1},(err,granted)=>{
-                    if(!current()||done)return; done=true; this.clearTimer();
-                    if(err || !granted || granted.some(g=>g.qos===128)) {this.retry('Subscription failed'+(err?': '+err.message:''),true);return;}
-                    this.status('MQTT connected; response topic subscribed.');
-                    this.ping();
+            LoginAuth.client=client;
+            LoginAuth.timer=setTimeout(()=>LoginAuth.finish(false,null,'Login timed out. Check the MQTT connection and try again.'),15000);
+            client.on('connect',()=>{
+                client.subscribe(CONSTANTS.TOPICS.USERS,{qos:1},err=>{
+                    if(err){LoginAuth.finish(false,null,'Could not subscribe for login response: '+err.message);return;}
+                    const packet={type:'mqtt_command',data:{action:'authenticate_user',username,password,request_id:requestId}};
+                    // Keep the existing browser system-log behavior, including command payload details.
+                    Logger.log('SENT: authenticate_user '+JSON.stringify(packet.data));
+                    client.publish(CONSTANTS.TOPICS.CMD,JSON.stringify(packet),{qos:1},publishError=>{
+                        if(publishError) LoginAuth.finish(false,null,'Login request failed: '+publishError.message);
+                    });
                 });
             });
-            c.on('message',(topic,payload)=>{
-                if(!current()||topic!==CONSTANTS.TOPICS.USERS)return;
-                let d; try{d=JSON.parse(payload.toString());}catch(_){return;}
-                if(!this.requestId||d.request_id!==this.requestId)return;
-                if(this.phase==='ping' && d.type==='farm_pong' && d.status==='online'){
-                    this.clearTimer(); this.status('Raspberry Pi responding — checking database credentials.');
-                    this.auth();
-                } else if(this.phase==='auth' && d.type==='auth_result'){
-                    this.clearTimer();
-                    if(d.ok && d.user) this.finish(true,d.user);
-                    else if(/invalid username|invalid password|invalid credentials|account disabled/i.test(d.message||'')) this.finish(false,null,d.message,true);
-                    else this.retry('Database response: '+(d.message||'authentication failed'),false);
-                }
+            client.on('message',(topic,payload)=>{
+                if(topic!==CONSTANTS.TOPICS.USERS) return;
+                let response; try{response=JSON.parse(payload.toString());}catch(_){return;}
+                if(response.type!=='auth_result' || response.request_id!==LoginAuth.requestId) return;
+                LoginAuth.finish(!!response.ok,response.user,response.message);
             });
-            c.on('error',e=>{if(current())this.retry('MQTT error: '+(e.message||String(e)),true);});
-            c.on('close',()=>{if(current())this.retry('MQTT connection closed',true);});
-        } catch(e) { if(current())this.retry('Could not start MQTT: '+e.message,true); }
-    },
-    sendPhase(phase, action, data, timeout) {
-        if(!this.pending || !this.client || !this.client.connected){this.retry('MQTT disconnected',true);return;}
-        this.clearTimer(); this.phase=phase;
-        const id=phase+'_'+Date.now().toString(36)+'_'+Math.random().toString(16).slice(2,12);
-        this.requestId=id;
-        const gen=this.generation, c=this.client;
-        this.timer=setTimeout(()=>{if(this.pending&&this.generation===gen&&this.requestId===id)this.retry(phase==='ping'?'Raspberry Pi health check timed out':'Database authentication timed out',false);},timeout);
-        const packet={type:'mqtt_command',data:{action,...data,request_id:id}};
-        c.publish(CONSTANTS.TOPICS.CMD,JSON.stringify(packet),{qos:1},err=>{
-            if(err && this.pending&&this.generation===gen&&this.requestId===id)this.retry('Publish failed: '+err.message,true);
-        });
-    },
-    ping() {
-        if(!this.pending)return;
-        this.status('Checking Raspberry Pi — attempt '+this.attempt);
-        this.sendPhase('ping','farm_ping',{},this.PING_TIMEOUT);
-    },
-    auth() {
-        if(!this.pending)return;
-        this.status('Raspberry Pi responding — database authentication (5 sec).');
-        this.sendPhase('auth','authenticate_user',{username:this.username,password:this.password},this.AUTH_TIMEOUT);
+            client.on('error',e=>LoginAuth.finish(false,null,'MQTT login connection failed: '+(e.message||String(e))));
+            client.on('close',()=>{if(LoginAuth.pending) LoginAuth.finish(false,null,'MQTT connection closed during login.');});
+        } catch(e) { LoginAuth.finish(false,null,'Could not start login: '+e.message); }
     }
 };
 
@@ -786,7 +728,7 @@ const Mqtt = {
                 else if (topic===CONSTANTS.TOPICS.HISTORY)          { HistoryView.render(d); }
                 else if (topic===CONSTANTS.TOPICS.USERS)            {
                     if(d && d.type==='auth_result') {
-                        /* Login responses are handled only by the temporary login client. */
+                        if(d.request_id===LoginAuth.requestId) LoginAuth.finish(!!d.ok,d.user,d.message);
                     } else UserAdmin.render(d);
                 }
             } catch(e) { Logger.log('Invalid MQTT payload on '+topic+': '+e.message); }
