@@ -64,8 +64,9 @@
         <h2 class="text-2xl font-bold text-white mb-4">Secure Farm Access</h2>
         <input type="text"     id="login-user" placeholder="Username" class="w-full bg-gray-700 text-white p-3 rounded-lg mb-3">
         <input type="password" id="login-pass" placeholder="Password"      class="w-full bg-gray-700 text-white p-3 rounded-lg mb-6">
-        <button id="login-button" onclick="App.attemptLogin()" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-lg">Access System</button>
-        <p id="login-progress" role="status" class="text-blue-300 text-sm mt-3 hidden"></p>
+        <button onclick="App.attemptLogin()" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-lg">Access System</button>
+        <p id="login-progress" role="status" aria-live="polite" class="text-blue-300 text-sm mt-3 hidden"></p>
+        <button id="login-cancel" onclick="LoginAuth.cancel()" class="hidden text-gray-300 text-sm mt-3 underline">Cancel login</button>
         <p id="login-error" class="text-red-500 text-sm mt-3 hidden">Invalid Credentials</p>
     </div>
 </div>
@@ -359,12 +360,11 @@
             <!-- OPERATING HISTORY -->
             <div id="view-history" class="hidden-view space-y-3 max-w-5xl mx-auto">
                 <div class="bg-gray-900 p-3 rounded-xl border border-gray-700">
-                    <div class="flex flex-wrap items-center justify-between gap-2 mb-2"><span id="history-range" class="text-xs text-gray-300"></span><div class="flex gap-2"><button onclick="HistoryView.todayOnly()" class="bg-gray-700 px-3 py-1 rounded text-xs">Today Only</button><button onclick="HistoryView.load()" class="bg-blue-700 px-3 py-1 rounded text-xs">Refresh</button></div></div>
-                                   <div id="history-status" class="text-xs text-gray-400 mb-2" aria-live="polite"></div><div class="overflow-x-auto"><table class="w-full text-left text-[11px] text-gray-300"><thead class="bg-gray-800"><tr><th class="p-2">Equipment</th><th class="p-2">Started</th><th class="p-2">Stopped</th><th class="p-2">Duration</th><th class="p-2">Source</th><th class="p-2">User</th></tr></thead><tbody id="history-sessions"></tbody></table></div>
+                    <div class="flex items-center justify-between mb-2"><button onclick="HistoryView.load()" class="bg-blue-700 px-3 py-1 rounded text-xs">Refresh</button></div>
+                                   <div class="overflow-x-auto"><table class="w-full text-left text-[11px] text-gray-300"><thead class="bg-gray-800"><tr><th class="p-2">Equipment</th><th class="p-2">Started</th><th class="p-2">Stopped</th><th class="p-2">Duration</th><th class="p-2">Source</th><th class="p-2">User</th></tr></thead><tbody id="history-sessions"></tbody></table></div>
                     <div id="history-timeline" class="mt-4 space-y-2"></div>
                     <div id="history-empty" class="text-center text-xs text-gray-500 py-5">No operating records received yet.</div>
                 </div>
-                <div class="text-center"><button id="history-more" onclick="HistoryView.more()" class="bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded text-xs">Load Previous Day</button></div>
                 <div class="bg-gray-900 p-3 rounded-xl border border-gray-700"><h3 class="font-bold text-white text-xs mb-2">Meaningful Commands</h3><div class="overflow-x-auto"><table class="w-full text-left text-[10px] text-gray-300"><thead class="bg-gray-800"><tr><th class="p-2">Time</th><th class="p-2">Action</th><th class="p-2">Equipment</th><th class="p-2">User</th><th class="p-2">Source</th></tr></thead><tbody id="history-commands"></tbody></table></div></div>
             </div>
 
@@ -537,99 +537,112 @@ let channelToInputMap = {}, reverseRelayMap = {};
 // Login responses reuse farm/status/users; no new broker subscription is added.
 // =============================================================================
 const LoginAuth = {
-    CONNECT_TIMEOUT:5000, SUBSCRIBE_TIMEOUT:45000, AUTH_TIMEOUT:5000, RETRY_DELAY:5000,
-    client:null, timer:null, retryTimer:null, requestId:null, pending:false,
-    progress: message => {
-        const el=document.getElementById('login-progress');
-        el.textContent=message; el.classList.toggle('hidden',!message);
+    client:null, timer:null, retryTimer:null, requestId:null, pending:false, generation:0,
+    CONNECT_TIMEOUT:15000, SUB_TIMEOUT:10000, PING_TIMEOUT:5000, AUTH_TIMEOUT:5000, RETRY:5000,
+    status(text) {
+        const el=document.getElementById('login-progress'); el.textContent=text; el.classList.remove('hidden');
     },
-    clearTimer: () => { if(LoginAuth.timer) clearTimeout(LoginAuth.timer); LoginAuth.timer=null; },
-    finish: (ok, profile, message, clearPassword=false) => {
-        LoginAuth.clearTimer();
-        if(LoginAuth.retryTimer) clearTimeout(LoginAuth.retryTimer);
-        LoginAuth.retryTimer=null; LoginAuth.pending=false;
-        const client=LoginAuth.client; LoginAuth.client=null;
-        if(client){try{client.end(true);}catch(_){}}
-        document.getElementById('login-button').disabled=false;
-        LoginAuth.progress('');
-        if(ok && profile){App.completeLogin(profile);return;}
-        const error=document.getElementById('login-error');
-        error.textContent=message || 'Invalid username or password, or account disabled.';
-        error.classList.remove('hidden');
+    clearTimer() { if(this.timer) clearTimeout(this.timer); this.timer=null; },
+    closeClient() { const c=this.client; this.client=null; if(c) try{c.end(true);}catch(_){} },
+    finish(ok, profile, message, clearPassword=false) {
+        if(!this.pending) return;
+        this.pending=false; this.generation++; this.clearTimer();
+        if(this.retryTimer) clearTimeout(this.retryTimer); this.retryTimer=null;
+        this.closeClient();
+        document.getElementById('login-cancel').classList.add('hidden');
+        document.getElementById('login-progress').classList.add('hidden');
+        if(ok && profile) { App.completeLogin(profile); return; }
+        const e=document.getElementById('login-error'); e.textContent=message; e.classList.remove('hidden');
         if(clearPassword) document.getElementById('login-pass').value='';
     },
-    authenticate: (username,password) => {
-        if(LoginAuth.pending) return;
-        LoginAuth.pending=true;
-        document.getElementById('login-button').disabled=true;
+    cancel() { this.finish(false,null,'Login cancelled.'); },
+    authenticate(username,password) {
+        if(this.pending) return;
+        this.pending=true; this.username=username; this.password=password; this.attempt=0;
+        this.lastError=''; this.generation++;
         document.getElementById('login-error').classList.add('hidden');
+        document.getElementById('login-cancel').classList.remove('hidden');
+        this.connectAttempt();
+    },
+    retry(reason, reconnect=false) {
+        if(!this.pending) return;
+        this.clearTimer(); this.lastError=reason;
+        if(this.retryTimer) return;
+        if(reconnect) { this.generation++; this.closeClient(); }
+        this.status(reason+' — retrying in 5 seconds (attempt '+this.attempt+').');
+        this.retryTimer=setTimeout(()=>{
+            this.retryTimer=null;
+            if(!this.pending) return;
+            if(reconnect || !this.client || !this.client.connected) this.connectAttempt();
+            else this.ping();
+        },this.RETRY);
+    },
+    connectAttempt() {
+        if(!this.pending) return;
+        this.attempt++; this.requestId=null;
+        const gen=++this.generation; const current=()=>this.pending && this.generation===gen;
+        this.closeClient();
+        this.status('Connecting to MQTT broker — attempt '+this.attempt+(this.lastError?' (last error: '+this.lastError+')':''));
         const broker=CONSTANTS.AUTH_MAP.admin;
-        const requestId='login_'+Date.now().toString(36)+'_'+Math.random().toString(16).slice(2,8);
-        LoginAuth.requestId=requestId;
-        let attempt=0;
-        const startAttempt=()=>{
-            if(!LoginAuth.pending) return;
-            attempt++;
-            const attemptStarted=Date.now();
-            LoginAuth.progress(`Connecting to MQTT broker… Attempt ${attempt} (automatic retry every 5 seconds)`);
-            let client=null, ended=false, connected=false;
-            const current=()=>LoginAuth.pending && LoginAuth.client===client && !ended;
-            const fail=(message,retryable=true)=>{
-                if(ended || !LoginAuth.pending) return;
-                ended=true; LoginAuth.clearTimer();
-                if(LoginAuth.client===client) LoginAuth.client=null;
-                if(client){try{client.end(true);}catch(_){}}
-                if(retryable){
-                    const wait=Math.max(0,attemptStarted+LoginAuth.RETRY_DELAY-Date.now());
-                    LoginAuth.progress(`Attempt ${attempt} failed. Retrying automatically in ${Math.ceil(wait/1000)} seconds…`);
-                    LoginAuth.retryTimer=setTimeout(startAttempt,wait);
-                }else LoginAuth.finish(false,null,message);
-            };
-            try{
-                client=mqtt.connect(CONSTANTS.BROKER,{
-                    username:atob(broker.u),password:atob(broker.p),
-                    clientId:'farmos_login_'+Math.random().toString(16).slice(2,10),
-                    clean:true,connectTimeout:LoginAuth.CONNECT_TIMEOUT,reconnectPeriod:0,keepalive:30
+        try {
+            const c=mqtt.connect(CONSTANTS.BROKER,{
+                username:atob(broker.u),password:atob(broker.p),
+                clientId:'farmos_login_'+Math.random().toString(16).slice(2,10),
+                clean:true,connectTimeout:this.CONNECT_TIMEOUT,reconnectPeriod:0,keepalive:30
+            });
+            this.client=c;
+            this.timer=setTimeout(()=>{if(current())this.retry('MQTT connection timed out',true);},this.CONNECT_TIMEOUT);
+            c.on('connect',()=>{
+                if(!current())return;
+                this.clearTimer(); this.status('MQTT connected — subscribing for replies.');
+                let done=false;
+                this.timer=setTimeout(()=>{if(current()&&!done)this.retry('Subscription timed out',true);},this.SUB_TIMEOUT);
+                c.subscribe(CONSTANTS.TOPICS.USERS,{qos:1},(err,granted)=>{
+                    if(!current()||done)return; done=true; this.clearTimer();
+                    if(err || !granted || granted.some(g=>g.qos===128)) {this.retry('Subscription failed'+(err?': '+err.message:''),true);return;}
+                    this.status('MQTT connected; response topic subscribed.');
+                    this.ping();
                 });
-                LoginAuth.client=client;
-                LoginAuth.timer=setTimeout(()=>fail('MQTT connection timed out after 5 seconds.'),LoginAuth.CONNECT_TIMEOUT);
-                client.on('connect',()=>{
-                    if(!current() || connected) return;
-                    connected=true;
-                    LoginAuth.progress('Connected. Subscribing for authentication response…');
-                    LoginAuth.clearTimer();
-                    LoginAuth.timer=setTimeout(()=>fail('Login subscription timed out.'),LoginAuth.SUBSCRIBE_TIMEOUT);
-                    client.subscribe(CONSTANTS.TOPICS.USERS,{qos:1},(err,granted)=>{
-                        if(!current()) return;
-                        if(err){fail('Could not subscribe for login response: '+err.message);return;}
-                        if(granted && granted.some(x=>x.qos===128)){fail('Broker rejected login subscription.',false);return;}
-                        LoginAuth.clearTimer();
-                        LoginAuth.progress('Checking database credentials…');
-                        LoginAuth.timer=setTimeout(()=>fail('Database authentication timed out. Please try again.',false),LoginAuth.AUTH_TIMEOUT);
-                        const packet={type:'mqtt_command',data:{action:'authenticate_user',username,password,request_id:requestId}};
-                        Logger.log('SENT: authenticate_user');
-                        client.publish(CONSTANTS.TOPICS.CMD,JSON.stringify(packet),{qos:1},err=>{
-                            if(current() && err) fail('Login request failed: '+err.message);
-                        });
-                    });
-                });
-                client.on('message',(topic,payload)=>{
-                    if(!current() || topic!==CONSTANTS.TOPICS.USERS) return;
-                    let response;try{response=JSON.parse(payload.toString());}catch(_){return;}
-                    if(response.type!=='auth_result' || response.request_id!==requestId) return;
-                    ended=true;
-                    LoginAuth.finish(!!response.ok,response.user,response.message,!response.ok);
-                });
-                client.on('error',e=>{
-                    if(!current()) return;
-                    const msg=e.message||String(e);
-                    const authError=/not authorized|bad username|authentication|unauthorised|unauthorized/i.test(msg);
-                    fail('MQTT login connection failed: '+msg,!authError);
-                });
-                client.on('close',()=>{if(current()) fail('MQTT connection closed during login.');});
-            }catch(e){fail('Could not start login: '+e.message);}
-        };
-        startAttempt();
+            });
+            c.on('message',(topic,payload)=>{
+                if(!current()||topic!==CONSTANTS.TOPICS.USERS)return;
+                let d; try{d=JSON.parse(payload.toString());}catch(_){return;}
+                if(!this.requestId||d.request_id!==this.requestId)return;
+                if(this.phase==='ping' && d.type==='farm_pong' && d.status==='online'){
+                    this.clearTimer(); this.status('Raspberry Pi responding — checking database credentials.');
+                    this.auth();
+                } else if(this.phase==='auth' && d.type==='auth_result'){
+                    this.clearTimer();
+                    if(d.ok && d.user) this.finish(true,d.user);
+                    else if(/invalid username|invalid password|invalid credentials|account disabled/i.test(d.message||'')) this.finish(false,null,d.message,true);
+                    else this.retry('Database response: '+(d.message||'authentication failed'),false);
+                }
+            });
+            c.on('error',e=>{if(current())this.retry('MQTT error: '+(e.message||String(e)),true);});
+            c.on('close',()=>{if(current())this.retry('MQTT connection closed',true);});
+        } catch(e) { if(current())this.retry('Could not start MQTT: '+e.message,true); }
+    },
+    sendPhase(phase, action, data, timeout) {
+        if(!this.pending || !this.client || !this.client.connected){this.retry('MQTT disconnected',true);return;}
+        this.clearTimer(); this.phase=phase;
+        const id=phase+'_'+Date.now().toString(36)+'_'+Math.random().toString(16).slice(2,12);
+        this.requestId=id;
+        const gen=this.generation, c=this.client;
+        this.timer=setTimeout(()=>{if(this.pending&&this.generation===gen&&this.requestId===id)this.retry(phase==='ping'?'Raspberry Pi health check timed out':'Database authentication timed out',false);},timeout);
+        const packet={type:'mqtt_command',data:{action,...data,request_id:id}};
+        c.publish(CONSTANTS.TOPICS.CMD,JSON.stringify(packet),{qos:1},err=>{
+            if(err && this.pending&&this.generation===gen&&this.requestId===id)this.retry('Publish failed: '+err.message,true);
+        });
+    },
+    ping() {
+        if(!this.pending)return;
+        this.status('Checking Raspberry Pi — attempt '+this.attempt);
+        this.sendPhase('ping','farm_ping',{},this.PING_TIMEOUT);
+    },
+    auth() {
+        if(!this.pending)return;
+        this.status('Raspberry Pi responding — database authentication (5 sec).');
+        this.sendPhase('auth','authenticate_user',{username:this.username,password:this.password},this.AUTH_TIMEOUT);
     }
 };
 
@@ -719,7 +732,7 @@ const Mqtt = {
         Mqtt.client = mqtt.connect(CONSTANTS.BROKER,{
             username:user,password:pass,
             clientId:'farmos_'+Math.random().toString(16).slice(2,10),
-            clean:true,connectTimeout:45000,reconnectPeriod:5000,
+            clean:true,connectTimeout:10000,reconnectPeriod:3000,
             keepalive:30
         });
         Mqtt.client.on('connect',()=>{
@@ -773,7 +786,7 @@ const Mqtt = {
                 else if (topic===CONSTANTS.TOPICS.HISTORY)          { HistoryView.render(d); }
                 else if (topic===CONSTANTS.TOPICS.USERS)            {
                     if(d && d.type==='auth_result') {
-                        if(LoginAuth.pending && d.request_id===LoginAuth.requestId) LoginAuth.finish(!!d.ok,d.user,d.message);
+                        /* Login responses are handled only by the temporary login client. */
                     } else UserAdmin.render(d);
                 }
             } catch(e) { Logger.log('Invalid MQTT payload on '+topic+': '+e.message); }
@@ -1077,68 +1090,27 @@ const FarmUI = {
 };
 
 const HistoryView = {
-    days:0, cache:null, requestId:null, loading:false,
-    today:()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).reduce((o,p)=>(o[p.type]=p.value,o),{}),
-    todayKey:()=>{const p=HistoryView.today();return `${p.year}-${p.month}-${p.day}`;},
-    shift:(key,n)=>{const d=new Date(key+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);},
-    dayOf:v=>{
-        if(v===null || v===undefined || v==='') return '';
-        const raw=String(v);
-        // Naive ISO timestamps from the Pi are already local wall time.
-        const m=raw.match(/^(\d{4}-\d{2}-\d{2})/);
-        if(m && !/(Z|[+-]\d{2}:?\d{2})$/i.test(raw)) return m[1];
-        const d=new Date(v);
-        if(Number.isNaN(d.getTime())) return m?m[1]:'';
-        const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d).reduce((o,p)=>(o[p.type]=p.value,o),{});
-        return `${parts.year}-${parts.month}-${parts.day}`;
-    },
-    load:()=>{
-        const today=HistoryView.todayKey();
-        const from=HistoryView.shift(today,-HistoryView.days);
-        document.getElementById('history-range').textContent=HistoryView.days?`${from} to ${today}`:`Today · ${today}`;
-        HistoryView.requestId='history_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,9);
-        const status=document.getElementById('history-status');
-        const sent=Mqtt.send('get_history',{date:from,start_date:from,end_date:today,days:HistoryView.days+1,request_id:HistoryView.requestId});
-        HistoryView.loading=sent;
-        status.textContent=sent?'Loading selected history…':'Offline — history request not sent. Please reconnect and refresh.';
-        document.getElementById('history-more').disabled=!sent;
-        if(HistoryView.cache) HistoryView.render(HistoryView.cache,true);
-    },
-    todayOnly:()=>{HistoryView.days=0;HistoryView.cache=null;HistoryView.load();},
-    more:()=>{HistoryView.days++;HistoryView.load();},
-    fmt:v=>v?FarmUI.date(v):'Still running',
-    duration:s=>{
+    load: () => Mqtt.send('get_history'),
+    fmt: v => v ? FarmUI.date(v) : 'Still running',
+    duration: s => {
         if(s===null || s===undefined) return 'Running';
         s=Math.max(0,Math.floor(Number(s)||0));
         return `${Math.floor(s/3600)}h ${Math.floor((s%3600)/60)}m ${s%60}s`;
     },
-    render:(d,cached=false)=>{
-        if(!d || typeof d!=='object') return;
-        if(!cached && d.request_id && d.request_id!==HistoryView.requestId) return;
-        if(!cached){
-            HistoryView.loading=false;
-            document.getElementById('history-more').disabled=false;
-            document.getElementById('history-status').textContent=d.error?'History error: '+d.error:'';
-            if(d.error){Logger.log('History error: '+d.error);return;}
-            HistoryView.cache=d;
-        }
-        const from=HistoryView.shift(HistoryView.todayKey(),-HistoryView.days), to=HistoryView.todayKey();
-        const within=v=>{const k=HistoryView.dayOf(v);return k && k>=from && k<=to;};
-        const rows=(Array.isArray(d.sessions)?d.sessions:[]).filter(r=>within(r.started_at)).slice().sort((a,b)=>String(b.started_at).localeCompare(String(a.started_at)));
-        const commands=(Array.isArray(d.commands)?d.commands:[]).filter(r=>within(r.event_time)).slice().sort((a,b)=>String(b.event_time).localeCompare(String(a.event_time)));
-        const body=document.getElementById('history-sessions');
-        body.innerHTML=rows.map((r,i)=>`${i===0 || HistoryView.dayOf(rows[i-1].started_at)!==HistoryView.dayOf(r.started_at)?`<tr><td colspan="6" class="p-2 bg-gray-800 text-gray-300 font-bold">${FarmUI.esc(HistoryView.dayOf(r.started_at))}</td></tr>`:''}<tr class="border-b border-gray-800"><td class="p-2">${FarmUI.esc(r.equipment_type)}: ${FarmUI.esc(r.equipment_name)}</td><td class="p-2">${HistoryView.fmt(r.started_at)}</td><td class="p-2">${HistoryView.fmt(r.stopped_at)}</td><td class="p-2">${HistoryView.duration(r.duration_seconds)}</td><td class="p-2">${FarmUI.esc(r.source||'feedback')}</td><td class="p-2">${FarmUI.esc(r.username||'—')}</td></tr>`).join('');
+    render: d => {
+        const rows=Array.isArray(d.sessions)?d.sessions:[], body=document.getElementById('history-sessions');
+        body.innerHTML=rows.map(r=>`<tr class="border-b border-gray-800"><td class="p-2">${FarmUI.esc(r.equipment_type)}: ${FarmUI.esc(r.equipment_name)}</td><td class="p-2">${HistoryView.fmt(r.started_at)}</td><td class="p-2">${HistoryView.fmt(r.stopped_at)}</td><td class="p-2">${HistoryView.duration(r.duration_seconds)}</td><td class="p-2">${FarmUI.esc(r.source||'feedback')}</td><td class="p-2">${FarmUI.esc(r.username||'—')}</td></tr>`).join('');
         document.getElementById('history-empty').style.display=rows.length?'none':'block';
-        document.getElementById('history-empty').textContent='No operating records for the selected period.';
         const now=Date.now();
-        const durations=rows.map(r=>r.duration_seconds===null || r.duration_seconds===undefined ? Math.max(0,(now-new Date(r.started_at).getTime())/1000)||0 : Math.max(0,Number(r.duration_seconds)||0));
+        const durations=rows.map(r=>r.duration_seconds===null || r.duration_seconds===undefined ? Math.max(0,(now-new Date(r.started_at).getTime())/1000) : Math.max(0,Number(r.duration_seconds)||0));
         const max=Math.max(1,...durations);
-        document.getElementById('history-timeline').innerHTML=rows.map((r,i)=>{
+        document.getElementById('history-timeline').innerHTML=rows.slice(0,30).map((r,i)=>{
             const pct=Math.max(3,Math.min(100,durations[i]/max*100));
             const label=`${r.equipment_type||'Equipment'}: ${r.equipment_name||'Unknown'}`;
             return `<div class="bg-gray-800/70 rounded p-2"><div class="flex flex-wrap justify-between gap-1 text-[10px]"><span class="text-gray-200 font-semibold">${FarmUI.esc(label)}</span><span class="text-gray-400">${FarmUI.esc(r.source||'feedback')} · ${FarmUI.esc(r.username||'—')} · ${HistoryView.duration(r.duration_seconds)}</span></div><div class="h-2 bg-gray-700 rounded mt-2 overflow-hidden"><div class="h-full bg-emerald-500 rounded" style="width:${pct}%"></div></div><div class="text-[9px] text-gray-500 mt-1">${HistoryView.fmt(r.started_at)} → ${HistoryView.fmt(r.stopped_at)}</div></div>`;
         }).join('');
-        document.getElementById('history-commands').innerHTML=commands.map((r,i)=>`${i===0 || HistoryView.dayOf(commands[i-1].event_time)!==HistoryView.dayOf(r.event_time)?`<tr><td colspan="5" class="p-2 bg-gray-800 text-gray-300 font-bold">${FarmUI.esc(HistoryView.dayOf(r.event_time))}</td></tr>`:''}<tr class="border-b border-gray-800"><td class="p-2">${HistoryView.fmt(r.event_time)}</td><td class="p-2">${FarmUI.esc(r.action)}</td><td class="p-2">${FarmUI.esc(r.equipment||'-')}</td><td class="p-2">${FarmUI.esc(r.username||'unknown')}</td><td class="p-2">${FarmUI.esc(r.source||'remote')}</td></tr>`).join('');
+        document.getElementById('history-commands').innerHTML=(d.commands||[]).map(r=>`<tr class="border-b border-gray-800"><td class="p-2">${HistoryView.fmt(r.event_time)}</td><td class="p-2">${FarmUI.esc(r.action)}</td><td class="p-2">${FarmUI.esc(r.equipment||'-')}</td><td class="p-2">${FarmUI.esc(r.username||'unknown')}</td><td class="p-2">${FarmUI.esc(r.source||'remote')}</td></tr>`).join('');
+        if(d.error) Logger.log('History error: '+d.error);
     }
 };
 
