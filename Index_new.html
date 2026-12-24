@@ -537,7 +537,7 @@ let channelToInputMap = {}, reverseRelayMap = {};
 // Login responses reuse farm/status/users; no new broker subscription is added.
 // =============================================================================
 const LoginAuth = {
-    CONNECT_TIMEOUT:5000, SUBSCRIBE_TIMEOUT:45000, AUTH_TIMEOUT:20000, RETRY_DELAY:5000,
+    CONNECT_TIMEOUT:5000, SUBSCRIBE_TIMEOUT:45000, AUTH_TIMEOUT:5000, RETRY_DELAY:5000,
     client:null, timer:null, retryTimer:null, requestId:null, pending:false,
     progress: message => {
         const el=document.getElementById('login-progress');
