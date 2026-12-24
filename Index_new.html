@@ -360,7 +360,7 @@
             <div id="view-history" class="hidden-view space-y-3 max-w-5xl mx-auto">
                 <div class="bg-gray-900 p-3 rounded-xl border border-gray-700">
                     <div class="flex flex-wrap items-center justify-between gap-2 mb-2"><span id="history-range" class="text-xs text-gray-300"></span><div class="flex gap-2"><button onclick="HistoryView.todayOnly()" class="bg-gray-700 px-3 py-1 rounded text-xs">Today Only</button><button onclick="HistoryView.load()" class="bg-blue-700 px-3 py-1 rounded text-xs">Refresh</button></div></div>
-                                   <div class="overflow-x-auto"><table class="w-full text-left text-[11px] text-gray-300"><thead class="bg-gray-800"><tr><th class="p-2">Equipment</th><th class="p-2">Started</th><th class="p-2">Stopped</th><th class="p-2">Duration</th><th class="p-2">Source</th><th class="p-2">User</th></tr></thead><tbody id="history-sessions"></tbody></table></div>
+                                   <div id="history-status" class="text-xs text-gray-400 mb-2" aria-live="polite"></div><div class="overflow-x-auto"><table class="w-full text-left text-[11px] text-gray-300"><thead class="bg-gray-800"><tr><th class="p-2">Equipment</th><th class="p-2">Started</th><th class="p-2">Stopped</th><th class="p-2">Duration</th><th class="p-2">Source</th><th class="p-2">User</th></tr></thead><tbody id="history-sessions"></tbody></table></div>
                     <div id="history-timeline" class="mt-4 space-y-2"></div>
                     <div id="history-empty" class="text-center text-xs text-gray-500 py-5">No operating records received yet.</div>
                 </div>
@@ -537,7 +537,7 @@ let channelToInputMap = {}, reverseRelayMap = {};
 // Login responses reuse farm/status/users; no new broker subscription is added.
 // =============================================================================
 const LoginAuth = {
-    CONNECT_TIMEOUT:45000, AUTH_TIMEOUT:20000, RETRY_DELAY:5000, MAX_ATTEMPTS:3,
+    CONNECT_TIMEOUT:5000, SUBSCRIBE_TIMEOUT:45000, AUTH_TIMEOUT:20000, RETRY_DELAY:5000,
     client:null, timer:null, retryTimer:null, requestId:null, pending:false,
     progress: message => {
         const el=document.getElementById('login-progress');
@@ -570,7 +570,8 @@ const LoginAuth = {
         const startAttempt=()=>{
             if(!LoginAuth.pending) return;
             attempt++;
-            LoginAuth.progress(`Connecting to MQTT broker… Attempt ${attempt} of ${LoginAuth.MAX_ATTEMPTS}`);
+            const attemptStarted=Date.now();
+            LoginAuth.progress(`Connecting to MQTT broker… Attempt ${attempt} (automatic retry every 5 seconds)`);
             let client=null, ended=false, connected=false;
             const current=()=>LoginAuth.pending && LoginAuth.client===client && !ended;
             const fail=(message,retryable=true)=>{
@@ -578,9 +579,10 @@ const LoginAuth = {
                 ended=true; LoginAuth.clearTimer();
                 if(LoginAuth.client===client) LoginAuth.client=null;
                 if(client){try{client.end(true);}catch(_){}}
-                if(retryable && attempt<LoginAuth.MAX_ATTEMPTS){
-                    LoginAuth.progress(`Attempt ${attempt} failed. Retrying in ${LoginAuth.RETRY_DELAY/1000} seconds…`);
-                    LoginAuth.retryTimer=setTimeout(startAttempt,LoginAuth.RETRY_DELAY);
+                if(retryable){
+                    const wait=Math.max(0,attemptStarted+LoginAuth.RETRY_DELAY-Date.now());
+                    LoginAuth.progress(`Attempt ${attempt} failed. Retrying automatically in ${Math.ceil(wait/1000)} seconds…`);
+                    LoginAuth.retryTimer=setTimeout(startAttempt,wait);
                 }else LoginAuth.finish(false,null,message);
             };
             try{
@@ -590,13 +592,13 @@ const LoginAuth = {
                     clean:true,connectTimeout:LoginAuth.CONNECT_TIMEOUT,reconnectPeriod:0,keepalive:30
                 });
                 LoginAuth.client=client;
-                LoginAuth.timer=setTimeout(()=>fail('MQTT connection timed out after 45 seconds.'),LoginAuth.CONNECT_TIMEOUT);
+                LoginAuth.timer=setTimeout(()=>fail('MQTT connection timed out after 5 seconds.'),LoginAuth.CONNECT_TIMEOUT);
                 client.on('connect',()=>{
                     if(!current() || connected) return;
                     connected=true;
                     LoginAuth.progress('Connected. Subscribing for authentication response…');
                     LoginAuth.clearTimer();
-                    LoginAuth.timer=setTimeout(()=>fail('Login subscription timed out.'),LoginAuth.CONNECT_TIMEOUT);
+                    LoginAuth.timer=setTimeout(()=>fail('Login subscription timed out.'),LoginAuth.SUBSCRIBE_TIMEOUT);
                     client.subscribe(CONSTANTS.TOPICS.USERS,{qos:1},(err,granted)=>{
                         if(!current()) return;
                         if(err){fail('Could not subscribe for login response: '+err.message);return;}
@@ -771,7 +773,7 @@ const Mqtt = {
                 else if (topic===CONSTANTS.TOPICS.HISTORY)          { HistoryView.render(d); }
                 else if (topic===CONSTANTS.TOPICS.USERS)            {
                     if(d && d.type==='auth_result') {
-                        if(d.request_id===LoginAuth.requestId) LoginAuth.finish(!!d.ok,d.user,d.message);
+                        if(LoginAuth.pending && d.request_id===LoginAuth.requestId) LoginAuth.finish(!!d.ok,d.user,d.message);
                     } else UserAdmin.render(d);
                 }
             } catch(e) { Logger.log('Invalid MQTT payload on '+topic+': '+e.message); }
@@ -1075,7 +1077,7 @@ const FarmUI = {
 };
 
 const HistoryView = {
-    days:0, cache:null,
+    days:0, cache:null, requestId:null, loading:false,
     today:()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).reduce((o,p)=>(o[p.type]=p.value,o),{}),
     todayKey:()=>{const p=HistoryView.today();return `${p.year}-${p.month}-${p.day}`;},
     shift:(key,n)=>{const d=new Date(key+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);},
@@ -1094,9 +1096,13 @@ const HistoryView = {
         const today=HistoryView.todayKey();
         const from=HistoryView.shift(today,-HistoryView.days);
         document.getElementById('history-range').textContent=HistoryView.days?`${from} to ${today}`:`Today · ${today}`;
-        document.getElementById('history-more').disabled=false;
-        Mqtt.send('get_history',{date:from,start_date:from,end_date:today,days:HistoryView.days+1});
-        if(HistoryView.cache) HistoryView.render(HistoryView.cache);
+        HistoryView.requestId='history_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,9);
+        const status=document.getElementById('history-status');
+        const sent=Mqtt.send('get_history',{date:from,start_date:from,end_date:today,days:HistoryView.days+1,request_id:HistoryView.requestId});
+        HistoryView.loading=sent;
+        status.textContent=sent?'Loading selected history…':'Offline — history request not sent. Please reconnect and refresh.';
+        document.getElementById('history-more').disabled=!sent;
+        if(HistoryView.cache) HistoryView.render(HistoryView.cache,true);
     },
     todayOnly:()=>{HistoryView.days=0;HistoryView.cache=null;HistoryView.load();},
     more:()=>{HistoryView.days++;HistoryView.load();},
@@ -1106,15 +1112,22 @@ const HistoryView = {
         s=Math.max(0,Math.floor(Number(s)||0));
         return `${Math.floor(s/3600)}h ${Math.floor((s%3600)/60)}m ${s%60}s`;
     },
-    render:d=>{
-        if(d.error){Logger.log('History error: '+d.error);return;}
-        HistoryView.cache=d;
+    render:(d,cached=false)=>{
+        if(!d || typeof d!=='object') return;
+        if(!cached && d.request_id && d.request_id!==HistoryView.requestId) return;
+        if(!cached){
+            HistoryView.loading=false;
+            document.getElementById('history-more').disabled=false;
+            document.getElementById('history-status').textContent=d.error?'History error: '+d.error:'';
+            if(d.error){Logger.log('History error: '+d.error);return;}
+            HistoryView.cache=d;
+        }
         const from=HistoryView.shift(HistoryView.todayKey(),-HistoryView.days), to=HistoryView.todayKey();
         const within=v=>{const k=HistoryView.dayOf(v);return k && k>=from && k<=to;};
-        const rows=(Array.isArray(d.sessions)?d.sessions:[]).filter(r=>within(r.started_at));
-        const commands=(Array.isArray(d.commands)?d.commands:[]).filter(r=>within(r.event_time));
+        const rows=(Array.isArray(d.sessions)?d.sessions:[]).filter(r=>within(r.started_at)).slice().sort((a,b)=>String(b.started_at).localeCompare(String(a.started_at)));
+        const commands=(Array.isArray(d.commands)?d.commands:[]).filter(r=>within(r.event_time)).slice().sort((a,b)=>String(b.event_time).localeCompare(String(a.event_time)));
         const body=document.getElementById('history-sessions');
-        body.innerHTML=rows.map(r=>`<tr class="border-b border-gray-800"><td class="p-2">${FarmUI.esc(r.equipment_type)}: ${FarmUI.esc(r.equipment_name)}</td><td class="p-2">${HistoryView.fmt(r.started_at)}</td><td class="p-2">${HistoryView.fmt(r.stopped_at)}</td><td class="p-2">${HistoryView.duration(r.duration_seconds)}</td><td class="p-2">${FarmUI.esc(r.source||'feedback')}</td><td class="p-2">${FarmUI.esc(r.username||'—')}</td></tr>`).join('');
+        body.innerHTML=rows.map((r,i)=>`${i===0 || HistoryView.dayOf(rows[i-1].started_at)!==HistoryView.dayOf(r.started_at)?`<tr><td colspan="6" class="p-2 bg-gray-800 text-gray-300 font-bold">${FarmUI.esc(HistoryView.dayOf(r.started_at))}</td></tr>`:''}<tr class="border-b border-gray-800"><td class="p-2">${FarmUI.esc(r.equipment_type)}: ${FarmUI.esc(r.equipment_name)}</td><td class="p-2">${HistoryView.fmt(r.started_at)}</td><td class="p-2">${HistoryView.fmt(r.stopped_at)}</td><td class="p-2">${HistoryView.duration(r.duration_seconds)}</td><td class="p-2">${FarmUI.esc(r.source||'feedback')}</td><td class="p-2">${FarmUI.esc(r.username||'—')}</td></tr>`).join('');
         document.getElementById('history-empty').style.display=rows.length?'none':'block';
         document.getElementById('history-empty').textContent='No operating records for the selected period.';
         const now=Date.now();
@@ -1125,7 +1138,7 @@ const HistoryView = {
             const label=`${r.equipment_type||'Equipment'}: ${r.equipment_name||'Unknown'}`;
             return `<div class="bg-gray-800/70 rounded p-2"><div class="flex flex-wrap justify-between gap-1 text-[10px]"><span class="text-gray-200 font-semibold">${FarmUI.esc(label)}</span><span class="text-gray-400">${FarmUI.esc(r.source||'feedback')} · ${FarmUI.esc(r.username||'—')} · ${HistoryView.duration(r.duration_seconds)}</span></div><div class="h-2 bg-gray-700 rounded mt-2 overflow-hidden"><div class="h-full bg-emerald-500 rounded" style="width:${pct}%"></div></div><div class="text-[9px] text-gray-500 mt-1">${HistoryView.fmt(r.started_at)} → ${HistoryView.fmt(r.stopped_at)}</div></div>`;
         }).join('');
-        document.getElementById('history-commands').innerHTML=commands.map(r=>`<tr class="border-b border-gray-800"><td class="p-2">${HistoryView.fmt(r.event_time)}</td><td class="p-2">${FarmUI.esc(r.action)}</td><td class="p-2">${FarmUI.esc(r.equipment||'-')}</td><td class="p-2">${FarmUI.esc(r.username||'unknown')}</td><td class="p-2">${FarmUI.esc(r.source||'remote')}</td></tr>`).join('');
+        document.getElementById('history-commands').innerHTML=commands.map((r,i)=>`${i===0 || HistoryView.dayOf(commands[i-1].event_time)!==HistoryView.dayOf(r.event_time)?`<tr><td colspan="5" class="p-2 bg-gray-800 text-gray-300 font-bold">${FarmUI.esc(HistoryView.dayOf(r.event_time))}</td></tr>`:''}<tr class="border-b border-gray-800"><td class="p-2">${HistoryView.fmt(r.event_time)}</td><td class="p-2">${FarmUI.esc(r.action)}</td><td class="p-2">${FarmUI.esc(r.equipment||'-')}</td><td class="p-2">${FarmUI.esc(r.username||'unknown')}</td><td class="p-2">${FarmUI.esc(r.source||'remote')}</td></tr>`).join('');
     }
 };
 
