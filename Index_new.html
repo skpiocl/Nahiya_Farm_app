@@ -538,7 +538,7 @@ let channelToInputMap = {}, reverseRelayMap = {};
 // =============================================================================
 const LoginAuth = {
     client:null, timer:null, retryTimer:null, requestId:null, pending:false, generation:0,
-    CONNECT_TIMEOUT:15000, SUB_TIMEOUT:10000, PING_TIMEOUT:5000, AUTH_TIMEOUT:5000, RETRY:5000,
+    CONNECT_TIMEOUT:15000, SUB_TIMEOUT:10000, PING_TIMEOUT:5000, AUTH_TIMEOUT:10000, RETRY:5000,
     status(text) {
         const el=document.getElementById('login-progress'); el.textContent=text; el.classList.remove('hidden');
     },
